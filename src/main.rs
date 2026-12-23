@@ -7,6 +7,7 @@ mod date;
 mod db;
 mod error;
 mod export;
+mod feed;
 mod input;
 mod mail;
 mod public_web;

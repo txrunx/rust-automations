@@ -2,17 +2,15 @@
 
 use crate::web::builder;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::{redirect, Client, Url};
+use reqwest::{ClientBuilder, Url};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 /// Reaches public addresses only. Used where people can read what was fetched,
 /// so nobody can use this server to look inside its own network.
-pub fn public_client() -> std::result::Result<Client, String> {
-    builder()
-        .no_proxy()
-        .dns_resolver(Arc::new(PublicOnly))
-        .redirect(redirect::Policy::custom(|attempt| {
+pub fn public_client() -> std::result::Result<reqwest::Client, String> {
+    public_builder()
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() > 10 {
                 attempt.error("too many redirects")
             } else if literal_is_private(attempt.url()) {
@@ -23,6 +21,11 @@ pub fn public_client() -> std::result::Result<Client, String> {
         }))
         .build()
         .map_err(|e| format!("cannot start the HTTP client: {e}"))
+}
+
+/// Doesn't check where redirects lead, so change that too.
+pub fn public_builder() -> ClientBuilder {
+    builder().no_proxy().dns_resolver(Arc::new(PublicOnly))
 }
 
 /// Addresses written as numbers skip the name lookup, so they are checked here.
@@ -38,14 +41,18 @@ struct PublicOnly;
 impl Resolve for PublicOnly {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
-            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let public: Vec<SocketAddr> = found.filter(|a| is_public(a.ip())).collect();
+            let public = public_addresses(name.as_str(), 0).await?;
             if public.is_empty() {
                 return Err("no public address".into());
             }
             Ok(Box::new(public.into_iter()) as Addrs)
         })
     }
+}
+
+/// The public addresses of a name. Others are left out.
+pub async fn public_addresses(name: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    Ok(tokio::net::lookup_host((name, port)).await?.filter(|a| is_public(a.ip())).collect())
 }
 
 fn is_public(ip: IpAddr) -> bool {
